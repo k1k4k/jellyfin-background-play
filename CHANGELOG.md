@@ -2,6 +2,10 @@
 
 What's new in each version, as shown in Jellyfin's plugin catalog.
 
+## 0.1.2
+
+- On a phone (including as a remote control): the Stop button is back, for videos and music (Jellyfin hides it on mobile). In the bottom bar it sits next to pause; on the "Now playing" screen the big pause button becomes a centered pause | stop button.
+
 ## 0.1.1
 
 - Fixed: after visiting the dashboard (or the metadata manager and other admin pages), going back from the player stopped the video again, and the Stop button and close cross were missing from the player.

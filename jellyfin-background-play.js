@@ -1,5 +1,5 @@
 /*!
- * Jellyfin Background Play — v0.1.1
+ * Jellyfin Background Play — v0.1.2
  * https://github.com/k1k4k/jellyfin-background-play
  *
  * Quitter le lecteur vidéo web (flèche retour, touche Échap, retour du
@@ -31,7 +31,7 @@
     'use strict';
 
     if (window.__jfBackgroundPlay) return;
-    var VERSION = '0.1.1';
+    var VERSION = '0.1.2';
     window.__jfBackgroundPlay = { version: VERSION };
 
     var TAG = '[BackgroundPlay]';
@@ -287,6 +287,30 @@
                 + ' color: #fff; transition: opacity 300ms ease-out; }',
             '.jfBgOsdClose.jfBgOsdClose-hidden { opacity: 0; pointer-events: none; }',
             '.jfBgOsdClose .material-icons { font-size: 1.9em; }',
+            // Téléphone (lecture sur place ou télécommande d'un autre appareil) : jellyfin-web masque le
+            // stop sur mobile, dans la barre du bas comme sur la page « En cours de lecture ». On le remet,
+            // vidéo comme musique, à côté de pause.
+            '.nowPlayingBar .jfBgNativeStop { display: none; }',
+            'html.layout-mobile .nowPlayingBar .nowPlayingBarRight button.jfBgNativeStop { display: inline-flex; }',
+            // Page « En cours de lecture » : un 6e bouton décentrerait le gros rond pause. Le rond devient
+            // une pilule coupée en deux (pause | stop), centrée sur la rangée. Couleurs du
+            // thème : la pilule prend la couleur du bouton (comme le rond), les symboles celle du fond.
+            // Les icônes sont les ::before de Material Icons : la pilule suit lecture / pause sans script.
+            '@media all and (max-width: 63em) {',
+            '  html { --jfBgPillInk: var(--jf-palette-background-default, #101010); }',
+            '  html .nowPlayingInfoButtons .btnPlayPause:not(.hide),',
+            '  html .nowPlayingInfoButtons .btnStop:not(.hide) {',
+            '    display: inline-flex !important; align-items: center !important; justify-content: center !important;',
+            '    width: 3.6rem !important; height: 4.15rem !important; margin: 0 !important; padding: 0 !important;',
+            '    background-color: currentColor !important; }',
+            '  html .nowPlayingInfoButtons .btnPlayPause:not(.hide) { border-radius: 2.075rem 0 0 2.075rem !important; padding-left: .4rem !important; }',
+            '  html .nowPlayingInfoButtons .btnStop:not(.hide) { border-radius: 0 2.075rem 2.075rem 0 !important; padding-right: .4rem !important;',
+            '    box-shadow: inset .1rem 0 0 var(--jfBgPillInk) !important; }',
+            '  html .nowPlayingInfoButtons .btnPlayPause .material-icons,',
+            '  html .nowPlayingInfoButtons .btnStop .material-icons { font-size: 2.35rem !important; color: var(--jfBgPillInk) !important; }',
+            '  html .nowPlayingInfoButtons .btnPlayPause .material-icons::before { content: "\\e037" !important; }',
+            '  html .nowPlayingInfoButtons .btnPlayPause .material-icons.pause_circle_filled::before { content: "\\e034" !important; }',
+            '}',
             // le titre et les boutons de l'en-tête du lecteur ne passent pas sous la croix
             'html.jfBgOsdOpen .osdHeader .headerRight, html.jfBgOsdOpen .videoOsd-appBar { padding-right: 3.6em; }'
         ].join('\n');
@@ -749,7 +773,73 @@
     }
 
     /* ------------------------------------------------------------------ */
-    /*  7. Init                                                            */
+    /*  7. Téléphone : stop dans la barre native                           */
+    /* ------------------------------------------------------------------ */
+
+    // La barre native est créée à la première lecture qui la fait apparaître : on y ajoute, à droite
+    // de pause, un stop que le CSS n'affiche qu'en mise en page mobile.
+    function ensureNativeStop() {
+        var right = document.querySelector('.nowPlayingBar .nowPlayingBarRight');
+        if (!right || right.querySelector('.jfBgNativeStop')) return;
+        var pauses = right.querySelectorAll('.playPauseButton');
+        var anchor = pauses[pauses.length - 1];
+        if (!anchor) return;
+        anchor.insertAdjacentHTML('afterend', button('jfBgNativeStop', 'stop', t('stop')));
+        var btn = right.querySelector('.jfBgNativeStop');
+        upgrade(btn);
+        btn.addEventListener('click', function (e) {
+            e.stopPropagation();   // sinon la barre ouvre la page « En cours de lecture »
+            var player = currentPlayer();
+            if (player) pm.stop(player);
+        });
+    }
+
+    // Bug de jellyfin-web (10.11 à 12.x) : en mise en page mobile, quand la lecture s'arrête pendant que
+    // la page « En cours de lecture » est ouverte, son gestionnaire plante (item.Type sur un élément vide).
+    // L'exception interrompt tout l'arrêt : le lecteur reste « en cours » et la page reste affichée.
+    // Pour le stop de cette page sur mobile, on fait donc dans l'autre ordre : retour en arrière d'abord
+    // (la page débranche ses écouteurs en se fermant), arrêt ensuite. Même résultat qu'ailleurs.
+    function getNowPlayingPage() {
+        var pages = document.querySelectorAll('#nowPlayingPage');
+        for (var i = 0; i < pages.length; i++) {
+            if (pages[i].isConnected && !pages[i].classList.contains('hide')) return pages[i];
+        }
+        return null;
+    }
+
+    function stopAfterLeavingNowPlaying() {
+        var player = currentPlayer();
+        if (!player) return;
+        if (router && typeof router.back === 'function') router.back();
+        else window.history.back();
+        var started = Date.now();
+        var wait = function () {
+            if (getNowPlayingPage() && Date.now() - started < 3000) { setTimeout(wait, 50); return; }
+            stopPlayback(player);
+        };
+        setTimeout(wait, 50);
+    }
+
+    function watchRemote() {
+        document.addEventListener('click', function (e) {
+            if (!document.documentElement.classList.contains('layout-mobile')) return;
+            var btn = e.target.closest && e.target.closest('.nowPlayingInfoButtons .btnStop');
+            if (!btn || !getNowPlayingPage()) return;
+            // capture : le gestionnaire du bouton (stop immédiat) ne reçoit pas le clic
+            e.stopPropagation();
+            e.preventDefault();
+            stopAfterLeavingNowPlaying();
+        }, true);
+        var tick = ensureNativeStop;
+        ['playbackstart', 'playbackstop', 'playerchange'].forEach(function (type) {
+            onEvent(pm, type, function () { setTimeout(tick, 0); });
+        });
+        setInterval(tick, 2000);
+        tick();
+    }
+
+    /* ------------------------------------------------------------------ */
+    /*  8. Init                                                            */
     /* ------------------------------------------------------------------ */
 
     function init() {
@@ -758,6 +848,7 @@
             window.__jfBackgroundPlay.playbackManager = pm;
             window.__jfBackgroundPlay.appRouter = router;
             installHooks();
+            watchRemote();
             console.debug(TAG, 'v' + VERSION + ' – playbackManager found' + (router ? ', appRouter found' : ', appRouter not found'));
             // Le script peut arriver alors que le lecteur est déjà affiché.
             var start = function () {
