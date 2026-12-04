@@ -2,6 +2,11 @@
 
 What's new in each version, as shown in Jellyfin's plugin catalog.
 
+## 0.2.0
+
+- SyncPlay: the Stop button and the close cross now stop the video for everyone in the group (Jellyfin only stopped your own screen). The Stop buttons of the "Now playing" screen and of the music bar do the same.
+- SyncPlay: going back still keeps the video playing in the background, without pausing or stopping it for the others; the next episode, pause and seeking keep following the group.
+
 ## 0.1.2
 
 - On a phone (including as a remote control): the Stop button is back, for videos and music (Jellyfin hides it on mobile). In the bottom bar it sits next to pause; on the "Now playing" screen the big pause button becomes a centered pause | stop button.

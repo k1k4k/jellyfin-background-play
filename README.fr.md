@@ -38,6 +38,7 @@
 
 ### Partout
 
+- **SyncPlay** : les boutons stop (et la croix) arrêtent la lecture pour tout le groupe, là où Jellyfin n'arrêtait que votre écran. Quitter le lecteur ne change rien pour les autres : la vidéo continue en fond et suit le groupe (pause, position, épisode suivant).
 - Bureau et mobile : sur écran étroit, pause et stop restent accessibles à droite de la barre.
 - Fonctionne avec [Jellyfin Player Queue](https://github.com/k1k4k/jellyfin-player-queue).
 - En français ou en anglais selon la langue du navigateur.

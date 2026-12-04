@@ -1,5 +1,5 @@
 /*!
- * Jellyfin Background Play — v0.1.2
+ * Jellyfin Background Play — v0.2.0
  * https://github.com/k1k4k/jellyfin-background-play
  *
  * Quitter le lecteur vidéo web (flèche retour, touche Échap, retour du
@@ -14,6 +14,11 @@
  * music shows up at the bottom. Click the bar to get back to the player. To
  * stop: the Stop (square) button next to pause, in the player and in the bar,
  * or the cross at the top right of the player.
+ *
+ * SyncPlay : ces boutons stop arrêtent la lecture pour tout le groupe (jellyfin-web
+ * n'arrêtait que son propre écran) ; quitter le lecteur ne change rien pour les autres.
+ * SyncPlay: these stop buttons stop playback for the whole group; leaving the player
+ * changes nothing for the others.
  *
  * Pour les autres plugins : la barre a un emplacement .jfBgBarExtra (à droite, avant
  * « revenir au lecteur ») où ajouter des boutons ; <html> porte .jfBgBarShown quand elle est
@@ -31,7 +36,7 @@
     'use strict';
 
     if (window.__jfBackgroundPlay) return;
-    var VERSION = '0.1.2';
+    var VERSION = '0.2.0';
     window.__jfBackgroundPlay = { version: VERSION };
 
     var TAG = '[BackgroundPlay]';
@@ -94,6 +99,7 @@
     }
 
     var scannedModules = {};
+    var wpRequire = null;          // __webpack_require__, gardé pour les modules chargés plus tard (SyncPlay)
 
     function allFound() {
         return pm && router && setBackdropTransparency;
@@ -147,6 +153,7 @@
     // facultatifs (sans eux, la suite automatique d'épisodes réaffiche le lecteur, et le
     // fond des pages est rétabli à la main).
     function waitForModules(req) {
+        wpRequire = req;
         return new Promise(function (resolve, reject) {
             var started = Date.now();
             var tick = function () {
@@ -582,9 +589,87 @@
         refreshBar();
     }
 
+    // Nos boutons stop (lecteur, croix, barres, page « En cours de lecture »). En SyncPlay, l'arrêt vaut
+    // pour tout le groupe ; ailleurs, arrêt local comme jellyfin-web.
     function stopPlayback(player) {
+        player = player || currentPlayer();
+        if (inSyncPlayGroup(player)) return groupStop(player);   // mode fond quitté au playbackstop
         exitMini();
-        return origStop.call(pm, player || currentPlayer());
+        return origStop.call(pm, player);
+    }
+
+    /* ---- SyncPlay ---- */
+
+    var syncPlay = null;           // module SyncPlay de jellyfin-web ({ Manager, PlayerFactory, … })
+    var syncPlayScanned = {};
+
+    // Le plugin SyncPlay de jellyfin-web est chargé à part, parfois après nous : recherché à la demande.
+    function getSyncPlay() {
+        if (syncPlay || !wpRequire) return syncPlay;
+        var modules = wpRequire.m || {};
+        var ids = Object.keys(modules);
+        for (var i = 0; i < ids.length && !syncPlay; i++) {
+            var id = ids[i];
+            if (syncPlayScanned[id]) continue;
+            syncPlayScanned[id] = true;
+            var src;
+            try { src = Function.prototype.toString.call(modules[id]); } catch (e) { continue; }
+            // export default { Helper, Manager, PlayerFactory, Players }
+            if (!/Manager\s*:/.test(src) || !/PlayerFactory\s*:/.test(src)) continue;
+            var exp;
+            try { exp = wpRequire(id); } catch (e) { continue; }
+            var keys = exp ? Object.keys(exp) : [];
+            for (var k = 0; k < keys.length; k++) {
+                var v = exp[keys[k]];
+                if (v && v.Manager && typeof v.Manager.isSyncPlayEnabled === 'function'
+                    && typeof v.Manager.isFollowingGroupPlayback === 'function') {
+                    syncPlay = v;
+                    break;
+                }
+            }
+        }
+        return syncPlay;
+    }
+
+    // Ce client joue-t-il la lecture d'un groupe SyncPlay ? (lecteur local seulement : en télécommande,
+    // l'arrêt est envoyé à l'appareil piloté, qui fait lui-même ce choix)
+    function inSyncPlayGroup(player) {
+        if (!player || !player.isLocalPlayer) return false;
+        var sp = getSyncPlay();
+        if (sp) {
+            try {
+                return !!sp.Manager.isSyncPlayEnabled() && !!sp.Manager.isFollowingGroupPlayback();
+            } catch (e) { /* repli ci-dessous */ }
+        }
+        return !!pm.syncPlayEnabled;
+    }
+
+    function isPlaybackActive(player) {
+        try { return !!pm.isPlaying(player); } catch (e) { return false; }
+    }
+
+    // jellyfin-web n'envoie jamais l'arrêt au groupe SyncPlay (lecture, pause, position et file, si) :
+    // un stop n'arrêtait que ce client, les autres continuaient. On demande l'arrêt au serveur
+    // (POST /SyncPlay/Stop), qui l'envoie à tous les membres, nous compris : le module SyncPlay de
+    // chacun arrête alors sa lecture. Si l'ordre ne revient pas, on arrête au moins ce client.
+    function groupStop(player) {
+        var api = null;
+        try { api = getSyncPlay() && syncPlay.Manager.getApiClient(); } catch (e) { /* repli */ }
+        api = api || window.ApiClient;
+        var fallback = function () {
+            if (!isPlaybackActive(player)) return;
+            console.warn(TAG, 'SyncPlay: no stop from the group, stopping this client only');
+            exitMini();
+            origStop.call(pm, player);
+        };
+        if (!api || typeof api.ajax !== 'function') { fallback(); return Promise.resolve(); }
+        console.debug(TAG, 'SyncPlay: stopping playback for the whole group');
+        return Promise.resolve(api.ajax({ type: 'POST', url: api.getUrl('SyncPlay/Stop') })).then(function () {
+            setTimeout(fallback, 3000);
+        }, function (err) {
+            console.warn(TAG, 'SyncPlay: stop request failed', err);
+            fallback();
+        });
     }
 
     function openPlayer() {
@@ -790,7 +875,7 @@
         btn.addEventListener('click', function (e) {
             e.stopPropagation();   // sinon la barre ouvre la page « En cours de lecture »
             var player = currentPlayer();
-            if (player) pm.stop(player);
+            if (player) stopPlayback(player);
         });
     }
 
@@ -821,14 +906,25 @@
     }
 
     function watchRemote() {
+        // Boutons stop de jellyfin-web (page « En cours de lecture », barre de la musique). En phase de
+        // capture : quand on prend la main, le gestionnaire du bouton (stop local immédiat) ne reçoit rien.
         document.addEventListener('click', function (e) {
-            if (!document.documentElement.classList.contains('layout-mobile')) return;
-            var btn = e.target.closest && e.target.closest('.nowPlayingInfoButtons .btnStop');
-            if (!btn || !getNowPlayingPage()) return;
-            // capture : le gestionnaire du bouton (stop immédiat) ne reçoit pas le clic
-            e.stopPropagation();
-            e.preventDefault();
-            stopAfterLeavingNowPlaying();
+            if (!e.target.closest) return;
+            var pageStop = e.target.closest('.nowPlayingInfoButtons .btnStop');
+            var barStop = e.target.closest('.nowPlayingBar .stopButton');
+            if (!pageStop && !barStop) return;
+            if (pageStop && document.documentElement.classList.contains('layout-mobile') && getNowPlayingPage()) {
+                e.stopPropagation();
+                e.preventDefault();
+                stopAfterLeavingNowPlaying();
+                return;
+            }
+            var player = currentPlayer();
+            if (inSyncPlayGroup(player)) {
+                e.stopPropagation();
+                e.preventDefault();
+                stopPlayback(player);
+            }
         }, true);
         var tick = ensureNativeStop;
         ['playbackstart', 'playbackstop', 'playerchange'].forEach(function (type) {

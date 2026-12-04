@@ -38,6 +38,7 @@
 
 ### Everywhere
 
+- **SyncPlay**: the stop buttons (and the cross) stop playback for the whole group, where Jellyfin only stopped your own screen. Leaving the player changes nothing for the others: the video keeps playing in the background and follows the group (pause, seeking, next episode).
 - Desktop and mobile: on narrow screens, pause and stop stay available on the right of the bar.
 - Works alongside [Jellyfin Player Queue](https://github.com/k1k4k/jellyfin-player-queue).
 - English or French, following the browser language.
